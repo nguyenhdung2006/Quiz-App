@@ -139,6 +139,30 @@ assert.equal((await issuing).cancelled, true);
 assert.equal(client.state(), null);
 
 const nextPayload = { ...issuedPayload, attemptId: "10000000-0000-4000-8000-000000000002" };
+for (const oldFirst of [true, false]) {
+  client.reset();
+  const oldResponse = deferred();
+  const newResponse = deferred();
+  responses.push(oldResponse.promise, newResponse.promise);
+  const oldStart = client.issue(plan);
+  client.reset();
+  const newStart = client.issue(plan);
+  if (oldFirst) {
+    oldResponse.resolve(jsonResponse(200, issuedPayload));
+    assert.equal((await oldStart).cancelled, true);
+    const count = requests.length;
+    assert.equal((await client.issue(plan)).reason, "issue-in-progress");
+    assert.equal(requests.length, count, "old finally must not release the replacement's issuance lock");
+  }
+  newResponse.resolve(jsonResponse(200, nextPayload));
+  assert.equal((await newStart).online, true, "reset must allow an immediate replacement start");
+  if (!oldFirst) {
+    oldResponse.resolve(jsonResponse(200, issuedPayload));
+    assert.equal((await oldStart).cancelled, true);
+  }
+  assert.equal(client.state().attemptId, nextPayload.attemptId);
+}
+
 for (const responseLost of [false, true]) {
   responses.push(jsonResponse(200, issuedPayload));
   await client.issue(plan);

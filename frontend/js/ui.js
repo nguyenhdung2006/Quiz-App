@@ -9,6 +9,7 @@ speechSynthesis.speak(u);
 }
 
 function goHome() {
+window.cancelActiveQuiz?.();
 window.WordArenaQuizAttemptClient?.reset?.();
 if (typeof window.showAppPage === "function") {
 window.showAppPage("dashboard");
@@ -19,7 +20,7 @@ location.reload();
 
 function closeChallengeMenu(restoreHome = true) {
 let menu = document.getElementById("challengeMenu");
-if (!menu) return;
+if (!menu || menu.classList.contains("hidden")) return;
 
 menu.classList.remove("show");
 menu.classList.add("hidden");
@@ -59,7 +60,9 @@ bubble.textContent = text;
 helper.style.display = "block";
 
 clearTimeout(thinkHintHideTimer);
+const generation = window.getQuizGeneration();
 thinkHintHideTimer = setTimeout(() => {
+if (!window.isCurrentQuizGeneration(generation)) return;
 helper.style.display = "none";
 }, 5000);
 }

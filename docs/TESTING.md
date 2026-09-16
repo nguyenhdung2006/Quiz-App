@@ -1,5 +1,36 @@
 # Testing
 
+## Quiz Lifecycle Verification (2026-09-16)
+
+Local frontend verification with mocked APIs; no production writes or deployment:
+
+- Baseline `npm run test:frontend`: **126 passed, 3 failed**. Existing tests had
+  one stale Needs Practice label and two reads before async quiz issuance finished.
+  Waiting for the quiz also exposed a reload fixture without stable `wordUid`s;
+  the fixture now follows the API identity contract. Learning assertions remain.
+- Final `npm run test:frontend`: **140/140 PASS** (Chromium).
+- `npx playwright test --project=chromium --grep 'quiz lifecycle:'`:
+  **11/11 PASS**. Uses Playwright's clock and controlled responses, not sleep-based
+  race workarounds.
+- `npm run test:frontend-quiz-attempt-client`: **PASS**, including both response
+  orders when an abandoned issuance and its replacement overlap.
+- Syntax (`npm run check:frontend`, all 28 JS files), ESLint (`npm run lint`),
+  `npm run build:frontend`, and the UI-actions, inline-styles,
+  account-persistence, session-ui, and sync-status helper checks: **PASS**.
+- Final focused lifecycle + account isolation command:
+  `npx playwright test --project=chromium --grep 'quiz lifecycle:|quiz local fallback is not applied|late quiz outcome cannot write'`:
+  **13/13 PASS**.
+- `npm run test:docs-drift`, `npm run gate:secret-scan`, and
+  `git diff --check`: **PASS**. Backend tests were not rerun for this frontend-only task.
+
+Coverage includes leaving Challenge through Vocabulary, Go Home and Escape;
+both delayed-completion stages; an already queued timer callback; normal and
+timeout completion exactly once; late cloud outcome UI isolation; Escape with a
+dialog or Challenge menu open; and late issuance with/without a replacement.
+Completed cloud submissions retain their existing persistence/reconciliation
+flow, including when a local-only replacement is left through the sidebar.
+Abandoning a quiz does not undo answers already recorded before leaving.
+
 ## Finding 12 Batch 12D Retention Verification (2026-09-03)
 
 The Batch 12D candidate was verified before commit without deployment or

@@ -1381,7 +1381,7 @@ if (!context || pendingQuizResultContext !== context
 || context.attemptId !== window.WordArenaQuizAttemptClient?.state?.()?.attemptId) return false;
 rememberResponseRevision(result.response);
 applyServerSnapshot(result.body.snapshot, context.localPlan);
-applyAuthoritativeQuizOutcome(result.body.outcome);
+applyAuthoritativeQuizOutcome(result.body.outcome, context.quizGeneration);
 updateRecordedQuizHistory(context?.historyCreatedAt, result.body.outcome);
 pendingQuizResultContext = null;
 updateStats();
@@ -1752,8 +1752,7 @@ studio: { eyebrow: "Learning Tools", title: "Studio" }
 };
 
 function showAppPage(page = "dashboard") {
-window.hideHint?.();
-clearInterval(questionTimer);
+window.cancelActiveQuiz?.();
 let nextPage = APP_PAGE_LABELS[page] ? page : "dashboard";
 document.body.dataset.appPage = nextPage;
 
@@ -2628,6 +2627,7 @@ let originalFinishQuiz = window.finishQuiz;
 if (typeof originalFinishQuiz === "function") {
 window.finishQuiz = function (...args) {
 let result = originalFinishQuiz.apply(this, args);
+if (result !== true) return result;
 let attemptState = window.WordArenaQuizAttemptClient?.state?.();
 let localPlan = null;
 if (window.quizUsesIssuedAttempt()) {
@@ -2638,7 +2638,7 @@ if (localPlan.accountId !== currentAccountId()) return result;
 let historyCreatedAt = recordLocalQuizHistory();
 updateStats();
 if (localPlan) {
-submitIssuedQuizAttempt({ historyCreatedAt, localPlan });
+submitIssuedQuizAttempt({ historyCreatedAt, localPlan, quizGeneration: window.getQuizGeneration() });
 }
 return result;
 };

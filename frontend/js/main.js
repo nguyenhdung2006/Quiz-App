@@ -1,4 +1,4 @@
-/* global accountStorageKey, buildExampleSentence, chooseAnswerByIndex, closeChallengeMenu, continueQuiz, hideHint, normalizeWord, readLocalArray, readWordForm, renderMistakeTable, renderTable, save, speak, updateDifficulty */
+/* global accountStorageKey, buildExampleSentence, chooseAnswerByIndex, closeChallengeMenu, continueQuiz, hideHint, normalizeWord, quizStarting, readLocalArray, readWordForm, renderMistakeTable, renderTable, save, speak, updateDifficulty */
 let vocab = readLocalArray("vocab");
 let wrongWords = readLocalArray("wrongWords");
 vocab = vocab.map(normalizeWord).filter(w => w.eng && w.vie);
@@ -131,7 +131,15 @@ e.preventDefault();
 document.addEventListener("keydown", function(e){
 
 if(e.key === "Escape"){
-    closeChallengeMenu();
+    // Dialog/menu handlers own Escape until their overlay is closed.
+    if (e.defaultPrevented || Array.from(document.querySelectorAll("[aria-modal='true'], [role='menu']"))
+        .some(panel => !panel.closest("#challengeMenu") && panel.getClientRects().length > 0)) return;
+    if (window.isQuizActive?.() || quizStarting) {
+        e.preventDefault();
+        window.goHome();
+    } else {
+        closeChallengeMenu();
+    }
 }
 
 if(e.key === "Enter" && quizData?.length){

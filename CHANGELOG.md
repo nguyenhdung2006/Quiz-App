@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Hardened quiz cancellation on navigation: Challenge timers and quiz-specific
+  delayed callbacks are cancelled and generation-guarded. An abandoned round's
+  completion or late issuance cannot replace or finish a new round; a completed
+  round's late cloud outcome cannot overwrite the new round's UI counters.
+- Fixed Escape during a quiz to leave cleanly for Dashboard, while preserving
+  dialog and Challenge-menu dismissal outside that path. No backend, scoring,
+  snapshot merge, auth, or dependency changes are included.
 - Classified cloud-sync `413 Payload Too Large` separately from generic cloud
   availability failures. The frontend now tells users that the sync payload is
   too large while their local data remains saved, keeps Retry available, and has

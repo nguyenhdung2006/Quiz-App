@@ -1,4 +1,4 @@
-/* global answered:writable, answers:writable, autoSpeak, backBtn, challengeDifficulty, combo:writable, correctCount:writable, currentMode:writable, fireworks, hideAllScreens, hideHint, hintTimer, index:writable, isChallengeMode:writable, isPracticeMode:writable, maxCombo:writable, modeSelect, nextBtn, normalizeWord, progress, progressSpark, questionTime:writable, questionTimer, quiz:writable, quizData:writable, quizDifficulty, quizScreen, recordWordResult, renderMistakeTable, renderTable, resultScreen, reviewScreen, sameWordIdentity, save, screenShake, selected:writable, showThinkHint, shuffle, speak, startHintTimer, startQuestionTimer, submitBtn, updateCombo, vocab, wrongWords:writable */
+/* global answered:writable, answers:writable, autoSpeak, backBtn, challengeDifficulty, combo:writable, correctCount:writable, currentMode:writable, fireworks, hideAllScreens, hideHint, hintTimer, index:writable, isChallengeMode:writable, isPracticeMode:writable, maxCombo:writable, modeSelect, nextBtn, normalizeWord, progress, progressSpark, questionTime:writable, questionTimer:writable, quiz:writable, quizData:writable, quizDifficulty, quizScreen, recordWordResult, renderMistakeTable, renderTable, resultScreen, reviewScreen, sameWordIdentity, save, screenShake, selected:writable, showThinkHint, shuffle, speak, startHintTimer, startQuestionTimer, submitBtn, updateCombo, vocab, wrongWords:writable */
 function uniqueValues(field) {
 return [...new Set(vocab.map(w => String(w[field] || "").trim()).filter(Boolean))];
 }
@@ -54,6 +54,39 @@ let quizStarting = false;
 let quizAccountId = null;
 let quizFeedbackMode = "practice";
 let locallyAppliedAnswers = new Set();
+let quizGeneration = 0;
+let quizFinishTimer = null;
+let quizProgressTimer = null;
+
+function getQuizGeneration() {
+return quizGeneration;
+}
+
+function isCurrentQuizGeneration(generation) {
+return generation === quizGeneration;
+}
+
+function cancelActiveQuiz() {
+// Completed submissions retain their existing retry/reconciliation lifecycle.
+if ((quizStarting || isQuizActive())
+&& !window.WordArenaQuizAttemptClient?.state?.()?.submissionBody) {
+window.WordArenaQuizAttemptClient?.reset?.();
+}
+quizGeneration++;
+clearInterval(questionTimer);
+questionTimer = null;
+hideHint();
+clearTimeout(quizFinishTimer);
+clearTimeout(quizProgressTimer);
+quizFinishTimer = null;
+quizProgressTimer = null;
+progress.classList.remove("progress--resetting");
+quizStarting = false;
+quizFinishing = false;
+quizInputLocked = false;
+quizAccountId = null;
+quizScreen.classList.add("hidden");
+}
 
 function quizUsesIssuedAttempt() {
 return Boolean(Array.isArray(quizData)
@@ -63,9 +96,12 @@ return Boolean(Array.isArray(quizData)
 
 async function beginPreparedQuiz(preparedQuiz, preparedData, options = {}) {
 if (quizStarting) return false;
+cancelActiveQuiz();
+const generation = quizGeneration;
 quizStarting = true;
+quizAccountId = window.getCurrentAccountId();
 try {
-let accountId = window.getCurrentAccountId();
+let accountId = quizAccountId;
 let kind = options.kind || (options.challenge ? "challenge" : "quiz");
 let issueResult = await window.WordArenaQuizAttemptClient?.issue?.({
 quizMode: kind,
@@ -76,7 +112,8 @@ questionMode: item.mode,
 expectedPrompt: item.prompt
 }))
 });
-if (issueResult?.cancelled || accountId !== window.getCurrentAccountId()) return false;
+if (issueResult?.cancelled || accountId !== window.getCurrentAccountId()
+|| !isCurrentQuizGeneration(generation)) return false;
 
 quizAccountId = accountId;
 quizFeedbackMode = kind === "daily" || kind === "challenge" ? "exam" : "practice";
@@ -111,12 +148,19 @@ document.getElementById("timer").hidden = true;
 }
 
 document.getElementById("comboDisplay").innerText = "Combo x0";
+if (kind === "quiz") {
+progress.classList.add("progress--resetting");
+progress.style.width = "0%";
+quizProgressTimer = setTimeout(() => {
+if (isCurrentQuizGeneration(generation)) progress.classList.remove("progress--resetting");
+}, 50);
+}
 hideAllScreens();
 quizScreen.classList.remove("hidden");
 loadQuestion();
 return true;
 } finally {
-quizStarting = false;
+if (generation === quizGeneration) quizStarting = false;
 }
 }
 
@@ -252,12 +296,6 @@ if (vocab.length < 4 || !hasEnoughOptions(mode)) {
 alert("You need at least 4 unique answers for this quiz mode.");
 return;
 }
-
-progress.classList.add("progress--resetting");
-progress.style.width = "0%";
-setTimeout(() => {
-progress.classList.remove("progress--resetting");
-}, 50);
 
 if (num === "all") {
 num = vocab.length;
@@ -572,20 +610,26 @@ hideHint();
 setAnswerButtonsLocked(true);
 progress.style.width = "100%";
 
-setTimeout(() => {
+const generation = quizGeneration;
+quizFinishTimer = setTimeout(() => {
+if (!isCurrentQuizGeneration(generation) || !isQuizActive()) return;
 fireworks();
 screenShake();
 
-setTimeout(() => {
-finishQuiz();
+quizFinishTimer = setTimeout(() => {
+if (!isCurrentQuizGeneration(generation) || !isQuizActive()) return;
+finishQuiz(generation);
 }, 1200);
 }, 600);
 }
 }
 
-function finishQuiz() {
+function finishQuiz(generation = quizGeneration) {
+if (!isCurrentQuizGeneration(generation) || !isQuizActive()) return false;
 hideHint();
 clearInterval(questionTimer);
+clearTimeout(quizFinishTimer);
+quizFinishTimer = null;
 quizFinishing = false;
 quizScreen.classList.add("hidden");
 resultScreen.classList.remove("hidden");
@@ -594,6 +638,7 @@ let wrong = quizData.length - correctCount;
 let score10 = correctCount / quizData.length * 10;
 score10 = Number(score10.toFixed(2));
 renderQuizOutcome(quizData.length, correctCount, wrong, score10);
+return true;
 }
 
 function renderQuizOutcome(total, correct, wrong, score10) {
@@ -645,8 +690,8 @@ commentEl.dataset.grade = gradeText;
 commentEl.classList.add("resultComment");
 }
 
-function applyAuthoritativeQuizOutcome(outcome) {
-if (!outcome) return false;
+function applyAuthoritativeQuizOutcome(outcome, generation = quizGeneration) {
+if (!outcome || !isCurrentQuizGeneration(generation)) return false;
 let total = Number(outcome.totalQuestions);
 let correct = Number(outcome.correctAnswers);
 let wrong = Number(outcome.wrongAnswers);
