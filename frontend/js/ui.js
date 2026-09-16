@@ -1,3 +1,4 @@
+/* global getMasteryLabel, hintTimer, normalizeWord, quizDifficulty, removeWrongWord, vocab, wrongWords */
 function speak(word) {
 speechSynthesis.cancel();
 
@@ -8,6 +9,7 @@ speechSynthesis.speak(u);
 }
 
 function goHome() {
+window.cancelActiveQuiz?.();
 window.WordArenaQuizAttemptClient?.reset?.();
 if (typeof window.showAppPage === "function") {
 window.showAppPage("dashboard");
@@ -18,7 +20,7 @@ location.reload();
 
 function closeChallengeMenu(restoreHome = true) {
 let menu = document.getElementById("challengeMenu");
-if (!menu) return;
+if (!menu || menu.classList.contains("hidden")) return;
 
 menu.classList.remove("show");
 menu.classList.add("hidden");
@@ -47,19 +49,27 @@ medium.disabled = total < 20;
 hard.disabled = total < 30;
 }
 
+let thinkHintHideTimer = null;
+
 function showThinkHint(text) {
+if (!window.quizCanShowThinkHint?.()) return;
 let helper = document.getElementById("think-helper");
 let bubble = document.getElementById("think-bubble");
 
 bubble.textContent = text;
 helper.style.display = "block";
 
-setTimeout(() => {
+clearTimeout(thinkHintHideTimer);
+const generation = window.getQuizGeneration();
+thinkHintHideTimer = setTimeout(() => {
+if (!window.isCurrentQuizGeneration(generation)) return;
 helper.style.display = "none";
 }, 5000);
 }
 
 function hideHint() {
+clearTimeout(hintTimer);
+clearTimeout(thinkHintHideTimer);
 document.getElementById("think-helper").style.display = "none";
 }
 
@@ -78,66 +88,8 @@ menu.classList.add("show");
 }
 
 function renderMistakeTable() {
-let table = document.getElementById("mistakeTableBody");
-let total = document.getElementById("totalWrongWords");
-let topWrong = document.getElementById("totalWrongWordsTop");
-
-table.innerHTML = "";
-total.innerText = wrongWords.length;
-if (topWrong) topWrong.innerText = wrongWords.length;
-
-let fragment = document.createDocumentFragment();
-
-wrongWords.forEach(w => {
-w = normalizeWord(w);
-let row = document.createElement("tr");
-if (w.mastered) row.classList.add("mastered");
-
-let engCell = document.createElement("td");
-engCell.className = "eng";
-engCell.textContent = w.mastered ? `${w.eng} mastered` : w.eng;
-
-let posCell = document.createElement("td");
-posCell.textContent = w.pos;
-
-let tagCell = document.createElement("td");
-tagCell.textContent = w.tag || "-";
-
-let vieCell = document.createElement("td");
-vieCell.textContent = w.vie;
-
-let levelCell = document.createElement("td");
-let levelBadge = document.createElement("span");
-let level = getMasteryLabel(w);
-levelBadge.className = "levelBadge levelBadge--" + level.toLowerCase();
-levelBadge.textContent = level;
-levelCell.appendChild(levelBadge);
-
-let actionCell = document.createElement("td");
-actionCell.className = "actionCell";
-
-let speakBtn = document.createElement("button");
-speakBtn.className = "actionBtn speakBtn";
-speakBtn.type = "button";
-speakBtn.innerHTML = "&#9835;";
-speakBtn.title = "Speak word";
-speakBtn.setAttribute("aria-label", "Speak word");
-speakBtn.addEventListener("click", () => speak(w.eng));
-
-let deleteBtn = document.createElement("button");
-deleteBtn.className = "actionBtn deleteBtn";
-deleteBtn.type = "button";
-deleteBtn.innerHTML = "&times;";
-deleteBtn.title = "Delete mistake";
-deleteBtn.setAttribute("aria-label", "Delete mistake");
-deleteBtn.addEventListener("click", () => deleteMistake(w.eng));
-
-actionCell.append(speakBtn, deleteBtn);
-row.append(engCell, posCell, tagCell, vieCell, levelCell, actionCell);
-fragment.appendChild(row);
-});
-
-table.appendChild(fragment);
+// Compatibility entry point for CRUD/review callers; only one table now exists.
+window.renderPracticeWrongWords?.();
 }
 
 function deleteMistake(eng) {

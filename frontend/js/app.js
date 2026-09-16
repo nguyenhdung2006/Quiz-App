@@ -393,11 +393,12 @@ return Math.max(0, ...(values || []).map(parseTime).filter(Boolean));
 
 function snapshotUpdatedAt(snapshot) {
 let times = [];
+// A future review appointment is not evidence of a later cloud mutation.
 for (let word of Array.isArray(snapshot?.vocab) ? snapshot.vocab : []) {
-times.push(word?.updatedAt, word?.updated_at, word?.stats?.lastReviewed, word?.stats?.nextReview);
+times.push(word?.updatedAt, word?.updated_at, word?.stats?.lastReviewed);
 }
 for (let word of Array.isArray(snapshot?.wrongWords) ? snapshot.wrongWords : []) {
-times.push(word?.updatedAt, word?.updated_at, word?.stats?.lastReviewed, word?.stats?.nextReview);
+times.push(word?.updatedAt, word?.updated_at, word?.stats?.lastReviewed);
 }
 for (let item of Array.isArray(snapshot?.quizHistory) ? snapshot.quizHistory : []) {
 times.push(item?.createdAt, item?.created_at);
@@ -432,7 +433,9 @@ return staleAge > STALE_SYNC_THRESHOLD_MS && cloudUpdated > lastSync;
 }
 
 function blockStaleSyncPush(snapshot = staleRecoveryState.snapshot) {
-setSyncStatus("Sync paused to protect your data: local and cloud both changed", "warn");
+setSyncStatus("Sync paused to protect your data: review local/cloud differences before upload", "warn");
+// Background saves must not interrupt a quiz. The safety lock still blocks push.
+if (window.isQuizActive?.()) return false;
 openStaleRecoveryPanel(snapshot);
 return false;
 }
@@ -564,7 +567,7 @@ panel.innerHTML = `
   <div class="staleRecoveryHead">
     <span class="heroEyebrow">Sync paused</span>
     <h2 id="staleRecoveryTitle">Stale Device Recovery</h2>
-    <p>Your local deck is older than the latest cloud activity. Push is blocked until you choose a safe path.</p>
+    <p>This device has no recent confirmed sync baseline. Local data may contain unsaved words or progress. Export a backup before choosing a safe recovery path; matching revision numbers alone do not prove the decks are identical.</p>
   </div>
   <div class="staleRecoverySummary" id="staleRecoverySummary"></div>
   <div class="staleRecoveryActions">
@@ -642,6 +645,7 @@ if (exportBtn) exportBtn.disabled = staleRecoveryState.busy;
 }
 
 function openStaleRecoveryPanel(snapshot) {
+window.hideHint?.();
 if (!snapshot) return;
 let panel = ensureStaleRecoveryPanel();
 staleRecoveryState.isOpen = true;
@@ -907,8 +911,7 @@ function wordUpdatedTime(word) {
 let candidates = [
 word?.updatedAt,
 word?.updated_at,
-word?.stats?.lastReviewed,
-word?.stats?.nextReview
+word?.stats?.lastReviewed
 ];
 
 for (let value of candidates) {
@@ -1348,6 +1351,7 @@ if (context.localApplied || pendingQuizResultContext !== context
 || context.accountId !== currentAccountId()
 || context.attemptId !== window.WordArenaQuizAttemptClient?.state?.()?.attemptId) return;
 for (let item of context.localPlan.items) {
+if (item.localApplied) continue;
 window.recordLocalQuizAnswer(item.word, item.isCorrect, context.localPlan.practice);
 }
 context.localApplied = true;
@@ -1377,7 +1381,7 @@ if (!context || pendingQuizResultContext !== context
 || context.attemptId !== window.WordArenaQuizAttemptClient?.state?.()?.attemptId) return false;
 rememberResponseRevision(result.response);
 applyServerSnapshot(result.body.snapshot, context.localPlan);
-applyAuthoritativeQuizOutcome(result.body.outcome);
+applyAuthoritativeQuizOutcome(result.body.outcome, context.quizGeneration);
 updateRecordedQuizHistory(context?.historyCreatedAt, result.body.outcome);
 pendingQuizResultContext = null;
 updateStats();
@@ -1505,21 +1509,17 @@ return total ? Math.round(Number(word?.stats?.correct || 0) / total * 100) : 0;
 
 function getWeakWordCandidates(limit = null) {
 let now = Date.now();
-let candidates = getVocab()
+let candidates = window.getPracticeWrongWords()
 .map(word => {
 let stats = word?.stats || {};
 let nextReview = stats.nextReview ? new Date(stats.nextReview).getTime() : null;
 let overdue = nextReview && !Number.isNaN(nextReview) && nextReview <= now;
-let mastery = typeof getMasteryLabel === "function" ? getMasteryLabel(word) : "";
 let wrong = Number(stats.wrong || 0);
 let reviews = getWordReviewCount(word);
 let accuracy = getWordAccuracy(word);
-let weak = wrong >= 2 || (reviews >= 3 && accuracy < 70) || (overdue && mastery !== "Mastered");
 let score = wrong * 4 + (100 - accuracy) / 10 + (overdue ? 12 : 0);
-return { word, wrong, reviews, accuracy, overdue, score, weak };
-})
-.filter(item => item.word?.eng && item.word?.vie && item.weak)
-.sort((a, b) => b.score - a.score);
+return { word, wrong, reviews, accuracy, overdue, score };
+});
 return Number.isInteger(limit) && limit >= 0 ? candidates.slice(0, limit) : candidates;
 }
 
@@ -1534,8 +1534,8 @@ let items = getWeakWordCandidates();
 list.innerHTML = "";
 if (summary) {
 summary.textContent = items.length
-? `${items.length} focus words based on mistakes, mastery, and due status.`
-: "Focus words appear after quizzes or reviews reveal what needs another pass.";
+? `${items.length} words need practice. A correct answer removes a word; a new mistake brings it back.`
+: "No words need another pass. Your review schedule and mistake history are kept separately.";
 }
 if (button) button.disabled = items.length === 0;
 if (pageSummary) pageSummary.textContent = summary?.textContent || "";
@@ -1547,7 +1547,7 @@ empty.colSpan = 5;
 empty.className = "emptyTableCell";
 let message = document.createElement("p");
 message.textContent = getVocab().length
-? "No focus words yet. Keep reviewing and this section will surface words that need attention."
+? "No focus words need practice. Correct answers leave this list, but their review schedule and mistake history are kept."
 : "No vocabulary yet. Add words or generate an AI Deck to start learning.";
 let actions = document.createElement("div");
 actions.className = "emptyStudioActions";
@@ -1575,13 +1575,7 @@ originalIndex: getVocab().indexOf(item.word)
 }
 
 function startWeakWordsReview() {
-let words = getWeakWordCandidates(12).map(item => item.word);
-if (!words.length) return;
-if (typeof startWordSetQuiz === "function") {
-startWordSetQuiz(words, "mixed", { kind: "weak-words" });
-} else if (typeof showAppPage === "function") {
-showAppPage("review");
-}
+return window.practiceWrong();
 }
 
 function getQuizHistory() {
@@ -1750,7 +1744,7 @@ return { status: "transientFailure" };
 const APP_PAGE_LABELS = {
 dashboard: { eyebrow: "Workspace", title: "Dashboard" },
 vocabulary: { eyebrow: "Word Bank", title: "Vocabulary" },
-focusWords: { eyebrow: "Review Focus", title: "Words that need another pass" },
+focusWords: { eyebrow: "Practice", title: "Words that need another pass" },
 review: { eyebrow: "Spaced Repetition", title: "Review" },
 aiDeck: { eyebrow: "Generator", title: "AI Deck" },
 analytics: { eyebrow: "Insights", title: "Analytics" },
@@ -1758,6 +1752,7 @@ studio: { eyebrow: "Learning Tools", title: "Studio" }
 };
 
 function showAppPage(page = "dashboard") {
+window.cancelActiveQuiz?.();
 let nextPage = APP_PAGE_LABELS[page] ? page : "dashboard";
 document.body.dataset.appPage = nextPage;
 
@@ -1780,7 +1775,6 @@ document.getElementById("home")?.classList.remove("hidden");
 document.getElementById("quizScreen")?.classList.add("hidden");
 document.getElementById("resultScreen")?.classList.add("hidden");
 document.getElementById("reviewScreen")?.classList.add("hidden");
-document.getElementById("mistakeScreen")?.classList.add("hidden");
 document.getElementById("challengeMenu")?.classList.add("hidden");
 document.getElementById("challengeMenu")?.classList.remove("show");
 document.querySelector(".heroPanel")?.classList.toggle("hidden", nextPage !== "dashboard");
@@ -1788,7 +1782,7 @@ document.querySelector(".heroPanel")?.classList.toggle("hidden", nextPage !== "d
 if (nextPage === "analytics") window.analyticsDashboard?.refresh?.();
 if (nextPage === "review") window.reviewToday?.refresh?.();
 if (nextPage === "focusWords") renderWeakWordsCenter();
-window.scrollTo({ top: 0, behavior: "smooth" });
+window.scrollTo({ top: 0, behavior: "instant" });
 }
 
 function refreshOnboardingPanel() {
@@ -1853,6 +1847,7 @@ showAppPage(document.body.dataset.appPage || "dashboard");
 }
 
 window.showAppPage = showAppPage;
+window.renderPracticeWrongWords = renderWeakWordsCenter;
 
 function initInlineFreeActions() {
 document.addEventListener("click", event => {
@@ -2632,6 +2627,7 @@ let originalFinishQuiz = window.finishQuiz;
 if (typeof originalFinishQuiz === "function") {
 window.finishQuiz = function (...args) {
 let result = originalFinishQuiz.apply(this, args);
+if (result !== true) return result;
 let attemptState = window.WordArenaQuizAttemptClient?.state?.();
 let localPlan = null;
 if (window.quizUsesIssuedAttempt()) {
@@ -2642,7 +2638,7 @@ if (localPlan.accountId !== currentAccountId()) return result;
 let historyCreatedAt = recordLocalQuizHistory();
 updateStats();
 if (localPlan) {
-submitIssuedQuizAttempt({ historyCreatedAt, localPlan });
+submitIssuedQuizAttempt({ historyCreatedAt, localPlan, quizGeneration: window.getQuizGeneration() });
 }
 return result;
 };

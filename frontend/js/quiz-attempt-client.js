@@ -169,7 +169,7 @@ active = null;
 notice("Quiz is local-only; cloud rewards are unavailable.", "warn");
 return { online: false, reason: "issue-failed", error };
 } finally {
-issuing = false;
+if (generation === issuedGeneration) issuing = false;
 }
 }
 
@@ -257,6 +257,7 @@ return result;
 function reset() {
 hydrationBlockedAccount = account();
 generation++;
+issuing = false;
 active = null;
 }
 

@@ -1,3 +1,4 @@
+/* global answered:writable, answers:writable, autoSpeak, backBtn, challengeDifficulty, combo:writable, correctCount:writable, currentMode:writable, fireworks, hideAllScreens, hideHint, hintTimer, index:writable, isChallengeMode:writable, isPracticeMode:writable, maxCombo:writable, modeSelect, nextBtn, normalizeWord, progress, progressSpark, questionTime:writable, questionTimer:writable, quiz:writable, quizData:writable, quizDifficulty, quizScreen, recordWordResult, renderMistakeTable, renderTable, resultScreen, reviewScreen, sameWordIdentity, save, screenShake, selected:writable, showThinkHint, shuffle, speak, startHintTimer, startQuestionTimer, submitBtn, updateCombo, vocab, wrongWords:writable */
 function uniqueValues(field) {
 return [...new Set(vocab.map(w => String(w[field] || "").trim()).filter(Boolean))];
 }
@@ -51,6 +52,41 @@ let quizInputLocked = false;
 let quizFinishing = false;
 let quizStarting = false;
 let quizAccountId = null;
+let quizFeedbackMode = "practice";
+let locallyAppliedAnswers = new Set();
+let quizGeneration = 0;
+let quizFinishTimer = null;
+let quizProgressTimer = null;
+
+function getQuizGeneration() {
+return quizGeneration;
+}
+
+function isCurrentQuizGeneration(generation) {
+return generation === quizGeneration;
+}
+
+function cancelActiveQuiz() {
+// Completed submissions retain their existing retry/reconciliation lifecycle.
+if ((quizStarting || isQuizActive())
+&& !window.WordArenaQuizAttemptClient?.state?.()?.submissionBody) {
+window.WordArenaQuizAttemptClient?.reset?.();
+}
+quizGeneration++;
+clearInterval(questionTimer);
+questionTimer = null;
+hideHint();
+clearTimeout(quizFinishTimer);
+clearTimeout(quizProgressTimer);
+quizFinishTimer = null;
+quizProgressTimer = null;
+progress.classList.remove("progress--resetting");
+quizStarting = false;
+quizFinishing = false;
+quizInputLocked = false;
+quizAccountId = null;
+quizScreen.classList.add("hidden");
+}
 
 function quizUsesIssuedAttempt() {
 return Boolean(Array.isArray(quizData)
@@ -60,9 +96,12 @@ return Boolean(Array.isArray(quizData)
 
 async function beginPreparedQuiz(preparedQuiz, preparedData, options = {}) {
 if (quizStarting) return false;
+cancelActiveQuiz();
+const generation = quizGeneration;
 quizStarting = true;
+quizAccountId = window.getCurrentAccountId();
 try {
-let accountId = window.getCurrentAccountId();
+let accountId = quizAccountId;
 let kind = options.kind || (options.challenge ? "challenge" : "quiz");
 let issueResult = await window.WordArenaQuizAttemptClient?.issue?.({
 quizMode: kind,
@@ -73,9 +112,11 @@ questionMode: item.mode,
 expectedPrompt: item.prompt
 }))
 });
-if (issueResult?.cancelled || accountId !== window.getCurrentAccountId()) return false;
+if (issueResult?.cancelled || accountId !== window.getCurrentAccountId()
+|| !isCurrentQuizGeneration(generation)) return false;
 
 quizAccountId = accountId;
+quizFeedbackMode = kind === "daily" || kind === "challenge" ? "exam" : "practice";
 quiz = preparedQuiz;
 quizData = preparedData.map((item, ordinal) => {
 let issued = issueResult?.online ? issueResult.items[ordinal] : null;
@@ -89,6 +130,7 @@ attemptOrdinal: issued?.ordinal
 index = 0;
 answers = [];
 answered = [];
+locallyAppliedAnswers = new Set();
 correctCount = 0;
 combo = 0;
 maxCombo = 0;
@@ -106,17 +148,30 @@ document.getElementById("timer").hidden = true;
 }
 
 document.getElementById("comboDisplay").innerText = "Combo x0";
+if (kind === "quiz") {
+progress.classList.add("progress--resetting");
+progress.style.width = "0%";
+quizProgressTimer = setTimeout(() => {
+if (isCurrentQuizGeneration(generation)) progress.classList.remove("progress--resetting");
+}, 50);
+}
 hideAllScreens();
 quizScreen.classList.remove("hidden");
 loadQuestion();
 return true;
 } finally {
-quizStarting = false;
+if (generation === quizGeneration) quizStarting = false;
 }
 }
 
 function isQuizActive() {
 return quizScreen && !quizScreen.classList.contains("hidden") && Array.isArray(quizData) && quizData.length > 0;
+}
+
+function quizCanShowThinkHint() {
+return isQuizActive() && !quizFinishing && !selected && !answered[index]
+&& !Array.from(document.querySelectorAll("[aria-modal='true']"))
+.some(panel => panel.getClientRects().length > 0);
 }
 
 function setAnswerButtonsLocked(locked) {
@@ -146,6 +201,10 @@ if (!isQuizActive() || quizInputLocked || answered[index] || quizFinishing) retu
 
 answers[index] = option;
 selected = true;
+if (quizFeedbackMode === "exam") {
+loadQuestion(false);
+return;
+}
 lockCurrentQuestionInput();
 checkAnswer();
 loadQuestion();
@@ -172,6 +231,10 @@ return true;
 }
 
 if (!answered[index]) {
+if (quizFeedbackMode === "exam") {
+nextQuestion();
+return true;
+}
 lockCurrentQuestionInput();
 checkAnswer();
 loadQuestion();
@@ -234,12 +297,6 @@ alert("You need at least 4 unique answers for this quiz mode.");
 return;
 }
 
-progress.classList.add("progress--resetting");
-progress.style.width = "0%";
-setTimeout(() => {
-progress.classList.remove("progress--resetting");
-}, 50);
-
 if (num === "all") {
 num = vocab.length;
 } else {
@@ -265,7 +322,8 @@ isPracticeMode = true;
 isChallengeMode = false;
 window.currentQuizKind = "wrong-practice";
 
-if (wrongWords.length === 0) {
+let practiceWords = window.getPracticeWrongWords();
+if (practiceWords.length === 0) {
 alert("No wrong words yet!");
 return;
 }
@@ -275,7 +333,7 @@ alert("You need at least 4 unique English and Vietnamese answers to practice wro
 return;
 }
 
-let preparedQuiz = shuffle([...wrongWords]);
+let preparedQuiz = shuffle([...practiceWords]);
 let preparedData = buildQuizData(preparedQuiz, "mixed");
 
 if (!preparedData) {
@@ -356,7 +414,7 @@ line.append(keyword, '" ?');
 questionEl.append(modeBadge, number, line);
 }
 
-function loadQuestion() {
+function loadQuestion(restartTimer = true) {
 document.getElementById("timer").classList.remove("timerDanger");
 clearTimeout(hintTimer);
 
@@ -364,7 +422,7 @@ selected = Boolean(answers[index]);
 quizInputLocked = Boolean(answered[index]) || quizFinishing;
 
 hideHint();
-if (!answered[index]) startHintTimer();
+if (!selected && !answered[index]) startHintTimer();
 
 let percent = (index / quizData.length) * 100;
 progress.style.width = percent + "%";
@@ -383,6 +441,9 @@ let answersDiv = document.getElementById("answers");
 let feedbackEl = document.getElementById("questionFeedback");
 
 renderQuestionText(questionEl, data, index, quizData.length);
+document.getElementById("quizFeedbackModeLabel").textContent = quizFeedbackMode === "exam"
+? "Exam: answers revealed after Submit; you can change your selection."
+: "Practice: instant feedback after each answer.";
 
 answersDiv.innerHTML = "";
 if (feedbackEl) {
@@ -407,7 +468,7 @@ if (answers[index] === o) {
 div.classList.add("selected");
 }
 
-if (answered[index]) {
+if (answered[index] && quizFeedbackMode === "practice") {
 if (o === correctAnswer) {
 div.classList.add("correct");
 }
@@ -426,7 +487,7 @@ div.setAttribute("aria-disabled", "true");
 answersDiv.appendChild(div);
 });
 
-if (answered[index] && feedbackEl) {
+if (answered[index] && feedbackEl && quizFeedbackMode === "practice") {
 let picked = answers[index];
 renderQuestionFeedback(feedbackEl, picked, correctAnswer);
 }
@@ -445,23 +506,33 @@ if (autoSpeak) {
 speak(q.eng);
 }
 
-if (isChallengeMode) {
+if (isChallengeMode && restartTimer) {
 clearInterval(questionTimer);
 startQuestionTimer();
 }
 }
 
-function recordLocalQuizAnswer(word, isCorrect, practice) {
-recordWordResult(word, isCorrect);
-if (isCorrect) {
-if (practice) {
-let wrongWord = wrongWords.find(w => sameWordIdentity(w, word));
-if (wrongWord) wrongWord.mastered = true;
+function gradeAllQuizAnswers() {
+let finalIndex = index;
+for (index = 0; index < quizData.length; index++) checkAnswer();
+index = finalIndex;
 }
+
+function handleQuizQuestionTimeout() {
+if (!isQuizActive() || quizFinishing) return;
+if (quizFeedbackMode === "practice") checkAnswer();
+if (index === quizData.length - 1) {
+gradeAllQuizAnswers();
+finishQuiz();
 } else {
-wrongWords = wrongWords.filter(w => !sameWordIdentity(w, word));
-wrongWords.push({ ...word, stats: { ...word.stats }, mastered: false });
+index++;
+loadQuestion();
 }
+}
+
+function recordLocalQuizAnswer(word, isCorrect, _practice) {
+// The legacy practice argument remains accepted by the cloud submission seam.
+return recordWordResult(word, isCorrect);
 }
 
 function captureQuizLocalResultPlan() {
@@ -471,7 +542,8 @@ practice: isPracticeMode,
 items: Object.freeze(quizData.map((item, ordinal) => Object.freeze({
 word: Object.freeze({ ...item.word, stats: Object.freeze({ ...item.word.stats }) }),
 selectedAnswer: answers[ordinal] || "",
-isCorrect: answers[ordinal] === item.correctAnswer
+isCorrect: answers[ordinal] === item.correctAnswer,
+localApplied: locallyAppliedAnswers.has(ordinal)
 })))
 });
 }
@@ -485,8 +557,15 @@ let selectedAnswer = answers[index];
 let correct = quizData[index].correctAnswer;
 let isCorrect = selectedAnswer === correct;
 
-if (!quizUsesIssuedAttempt()) {
+if (quizAccountId === window.getCurrentAccountId()
+&& (!quizUsesIssuedAttempt() || quizFeedbackMode === "practice")) {
 recordLocalQuizAnswer(q, isCorrect, isPracticeMode);
+locallyAppliedAnswers.add(index);
+if (quizUsesIssuedAttempt()) {
+window.quizCloud.saveLocalReview();
+renderMistakeTable();
+renderTable();
+}
 }
 
 if (isCorrect) {
@@ -508,34 +587,49 @@ renderTable();
 }
 
 function submitAnswer() {
-if (quizFinishing) return;
+if (!isQuizActive() || quizFinishing) return;
 
 if (!answers[index]) {
 showThinkHint("Hmm... choose one before moving on.");
 return;
 }
 
+if (quizFeedbackMode === "exam") {
+if (!isChallengeMode && answers.slice(0, quizData.length).filter(Boolean).length !== quizData.length) {
+return;
+}
+gradeAllQuizAnswers();
+} else {
 checkAnswer();
-loadQuestion();
+}
+loadQuestion(false);
 
 if (index === quizData.length - 1) {
 quizFinishing = true;
+hideHint();
 setAnswerButtonsLocked(true);
 progress.style.width = "100%";
 
-setTimeout(() => {
+const generation = quizGeneration;
+quizFinishTimer = setTimeout(() => {
+if (!isCurrentQuizGeneration(generation) || !isQuizActive()) return;
 fireworks();
 screenShake();
 
-setTimeout(() => {
-finishQuiz();
+quizFinishTimer = setTimeout(() => {
+if (!isCurrentQuizGeneration(generation) || !isQuizActive()) return;
+finishQuiz(generation);
 }, 1200);
 }, 600);
 }
 }
 
-function finishQuiz() {
+function finishQuiz(generation = quizGeneration) {
+if (!isCurrentQuizGeneration(generation) || !isQuizActive()) return false;
+hideHint();
 clearInterval(questionTimer);
+clearTimeout(quizFinishTimer);
+quizFinishTimer = null;
 quizFinishing = false;
 quizScreen.classList.add("hidden");
 resultScreen.classList.remove("hidden");
@@ -544,6 +638,7 @@ let wrong = quizData.length - correctCount;
 let score10 = correctCount / quizData.length * 10;
 score10 = Number(score10.toFixed(2));
 renderQuizOutcome(quizData.length, correctCount, wrong, score10);
+return true;
 }
 
 function renderQuizOutcome(total, correct, wrong, score10) {
@@ -595,8 +690,8 @@ commentEl.dataset.grade = gradeText;
 commentEl.classList.add("resultComment");
 }
 
-function applyAuthoritativeQuizOutcome(outcome) {
-if (!outcome) return false;
+function applyAuthoritativeQuizOutcome(outcome, generation = quizGeneration) {
+if (!outcome || !isCurrentQuizGeneration(generation)) return false;
 let total = Number(outcome.totalQuestions);
 let correct = Number(outcome.correctAnswers);
 let wrong = Number(outcome.wrongAnswers);
@@ -696,14 +791,14 @@ resultScreen.classList.remove("hidden");
 }
 
 function nextQuestion() {
-if (quizFinishing) return;
+if (!isQuizActive() || quizFinishing) return;
 
 if (!answers[index]) {
 showThinkHint("Hmm... choose one before moving on.");
 return;
 }
 
-if (!answered[index]) {
+if (!answered[index] && quizFeedbackMode !== "exam") {
 lockCurrentQuestionInput();
 checkAnswer();
 }
@@ -719,7 +814,7 @@ loadQuestion();
 }
 
 function prevQuestion() {
-if (index <= 0 || quizFinishing) return;
+if (!isQuizActive() || index <= 0 || quizFinishing) return;
 
 index--;
 loadQuestion();

@@ -189,7 +189,7 @@
 <small class="dashCaption">Ready for today</small>
 </div>
 <div class="dashCard">
-<span class="dashLabel">Focus Words</span>
+<span class="dashLabel">Needs Practice</span>
 <strong id="weakWordsTop">0</strong>
 <small class="dashCaption">Need another pass</small>
 </div>
@@ -205,7 +205,7 @@
 <div>
 <span class="heroEyebrow">Review focus</span>
 <h2>Words that need another pass</h2>
-<p id="weakWordsCenterSummary">Words appear here when accuracy, due status, or mistakes suggest extra practice.</p>
+<p id="weakWordsCenterSummary">Words with mistakes leave this list after a correct answer.</p>
 </div>
 <button class="utilityBtn" id="weakWordsOpenBtn" type="button" data-app-page="focusWords">View words</button>
 </div>
@@ -216,11 +216,11 @@
 <div>
 <span class="heroEyebrow">Review focus</span>
 <h2>Words that need another pass</h2>
-<p id="focusWordsPageSummary">Words based on mistakes, mastery, and due status.</p>
+<p id="focusWordsPageSummary">Words with mistakes leave this list after a correct answer.</p>
 </div>
 <div class="focusWordsPageActions">
 <button class="miniBtn" type="button" data-app-page="dashboard">Back to Dashboard</button>
-<button class="utilityBtn" id="weakWordsReviewBtn" type="button" disabled>Practice Focus Words</button>
+<button class="utilityBtn" id="weakWordsReviewBtn" type="button" disabled>Start Practice</button>
 </div>
 </div>
 <div class="table-container focusWordsTable" id="focusWordsTable" tabindex="0" role="region" aria-label="Focus words table, scroll to see more words">
@@ -638,6 +638,7 @@
 </div>
 
 <div class="playSettings">
+<p>Start Quiz, Wrong Words and Favorites: instant feedback. Daily Challenge and Challenge: answers after Submit.</p>
 <label class="toggleLine">
 <input id="autoSpeakToggle" type="checkbox">
 <span>Auto speak English words</span>
@@ -696,6 +697,7 @@
 
 <div id="answers"></div>
 
+<p id="quizFeedbackModeLabel" class="questionFeedback"></p>
 <p id="questionFeedback" class="questionFeedback" aria-live="polite"></p>
 
 <br>
@@ -737,46 +739,6 @@
 <div id="reviewList" class="reviewList"></div>
 <button class="bigBtn backBtn" type="button" data-ui-action="show-result-screen">Back To Result</button>
 <button class="bigBtn startBtn" type="button" data-ui-action="go-home">Home</button>
-</div>
-
-<div id="mistakeScreen" class="hidden">
-
-<h2>Mistake Words</h2>
-
-<button type="button" data-ui-action="clear-mastered" class="clearBtn">
-    Clear Mastered
-</button>
-
-<h3>Total wrong words: <span id="totalWrongWords">0</span></h3>
-
-<h2>Mistake Words Table</h2>
-
-<div class="table-container">
-
-<table>
-
-<thead>
-<tr>
-<th>English</th>
-<th>POS</th>
-<th>Tag</th>
-<th>Vietnamese</th>
-<th>Level</th>
-<th>Action</th>
-</tr>
-</thead>
-
-<tbody id="mistakeTableBody"></tbody>
-
-</table>
-
-</div>
-
-<br><br>
-
-<button class="bigBtn startBtn" type="button" data-ui-action="practice-wrong">Start Practice</button>
-<button class="bigBtn backBtn" type="button" data-ui-action="go-home">Back</button>
-
 </div>
 
 </main>

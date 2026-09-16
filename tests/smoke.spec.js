@@ -1,4 +1,5 @@
 /* global markWordHard, markWordKnown, save, vocab:writable */
+/* global quizData, index, renderTable, showThinkHint, wrongWords, answers, answered, correctCount, maxCombo */
 const { test, expect } = require("@playwright/test");
 const fs = require("fs");
 const path = require("path");
@@ -1085,8 +1086,8 @@ test("mobile sync status stays readable and vocabulary table scrolls inside its 
   expect(statusMetrics.clippedInline).toBe(false);
   expect(statusMetrics.clippedBlock).toBe(false);
   expect(statusMetrics.whiteSpace).not.toBe("nowrap");
-  expect(statusMetrics.ariaLabel).toBe("Sync paused to protect your data: local and cloud both changed");
-  expect(statusMetrics.title).toBe("Sync paused to protect your data: local and cloud both changed");
+  expect(statusMetrics.ariaLabel).toBe("Sync paused to protect your data: review local/cloud differences before upload");
+  expect(statusMetrics.title).toBe("Sync paused to protect your data: review local/cloud differences before upload");
   await expectNoDocumentHorizontalOverflow(page);
 
   await page.locator("#staleRecoveryCancelBtn").click();
@@ -1678,7 +1679,9 @@ test("Clear Mastered syncs only mastered wrong-bank identities and keeps unrelat
   page.once("dialog", dialog => dialog.accept());
 
   await page.locator("[data-ui-action='open-mistake-screen']").click();
-  await page.locator("[data-ui-action='clear-mastered']").click();
+  // Retained compatibility operation; the unified active list no longer offers
+  // destructive history cleanup as a normal practice action.
+  await page.evaluate(() => window.clearMastered());
   await expect.poll(() => fatalConsole.syncBodies.length).toBe(1);
 
   const body = fatalConsole.syncBodies[0];
@@ -1980,6 +1983,35 @@ test("stale guard preserves local state and retry remains fail-closed", async ({
   expect(localState.vocab.map(item => item.eng)).toContain("stale-local");
   expect(localState.queue).toHaveLength(1);
   expect(fatalConsole.filter(message => !message.includes("Failed to load resource"))).toEqual([]);
+});
+
+test("background stale sync stays blocked without interrupting an active quiz", async ({ page }) => {
+  const profile = { name: "Stale Quiz", email: "stale-quiz@example.com", avatar: "images/icon.png" };
+  const fatalConsole = await preparePage(page, {
+    authenticated: true,
+    profile,
+    vocab: sampleWords,
+    syncMeta: { lastSuccessfulSyncAt: "2026-01-01T00:00:00.000Z" },
+    cloudSnapshot: {
+      revision: 16,
+      profile,
+      vocab: [{ ...sampleWords[0], updatedAt: "2026-05-01T00:00:00.000Z" }],
+      wrongWords: [], progress: {}, achievements: [], quizHistory: []
+    }
+  });
+  await expect(page.locator("#staleRecoveryPanel")).toBeVisible();
+  await page.locator("#staleRecoveryCancelBtn").click();
+  await page.getByRole("button", { name: "Start Quiz", exact: true }).last().click();
+  await expect(page.locator("#quizScreen")).toBeVisible();
+  await page.evaluate(() => window.quizCloud.syncNow());
+  await expect(page.locator("#staleRecoveryPanel")).toBeHidden();
+  await expect(page.locator("#quizScreen")).toBeVisible();
+  expect(fatalConsole.syncBodies).toHaveLength(0);
+  await page.evaluate(() => window.showAppPage("dashboard"));
+  await page.locator("#syncRetryBtn").click();
+  await expect(page.locator("#staleRecoveryPanel")).toBeVisible();
+  expect(fatalConsole.syncBodies).toHaveLength(0);
+  expect(await page.evaluate(() => vocab.length)).toBe(sampleWords.length);
 });
 
 test("stale safety lock always opens recovery with unsafe choices disabled", async ({ page }) => {
@@ -2418,7 +2450,8 @@ test("stale recovery persistence failure keeps local state", async ({ page }) =>
   expect(fatalConsole.filter(message => !message.includes("Failed to load resource"))).toEqual([]);
 });
 
-test("old sync metadata still allows push when cloud is not newer", async ({ page }) => {
+for (const futureReview of [false, true]) {
+test(`old sync metadata allows unchanged cloud${futureReview ? " with future review dates" : ""}`, async ({ page }) => {
   const profile = { name: "Quiet Cloud", email: "quiet-cloud@example.com", avatar: "images/icon.png" };
   const fatalConsole = await preparePage(page, {
     authenticated: true,
@@ -2435,9 +2468,10 @@ test("old sync metadata still allows push when cloud is not newer", async ({ pag
       vocab: [{
         ...word("quiet-word", "cloud meaning", "sync", 64),
         id: 9002,
-        updatedAt: "2026-01-01T00:00:00.000Z"
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        stats: { lastReviewed: "2026-01-01T00:00:00.000Z", nextReview: futureReview ? "2099-01-01T00:00:00.000Z" : "" }
       }],
-      wrongWords: [],
+      wrongWords: futureReview ? [{ ...word("quiet-mistake", "mistake", "sync", 65), updatedAt: "2026-01-01T00:00:00.000Z", stats: { nextReview: "2099-02-01T00:00:00.000Z" } }] : [],
       progress: {},
       achievements: [],
       quizHistory: []
@@ -2449,6 +2483,7 @@ test("old sync metadata still allows push when cloud is not newer", async ({ pag
   expect(fatalConsole.syncBodies.at(-1).vocab.map(item => item.eng)).toContain("quiet-word");
   expect(fatalConsole.filter(message => !message.includes("Failed to load resource"))).toEqual([]);
 });
+}
 
 test("auth bootstrap retries transient /api/me failure before applying profile", async ({ page }) => {
   const profile = { name: "Retry Tester", email: "retry@example.com", avatar: "images/icon.png" };
@@ -2624,7 +2659,7 @@ test("focus words open in a separate bounded table without lengthening dashboard
   const fatalConsole = await preparePage(page, { vocab: focusWords });
 
   await expect(page.locator("#weakWordsTop")).toHaveText("40");
-  await expect(page.locator("#weakWordsCenterSummary")).toContainText("40 focus words");
+  await expect(page.locator("#weakWordsCenterSummary")).toContainText("40 words need practice");
   await expect(page.locator("#focusWordsTable")).not.toBeVisible();
   await expect(page.locator("[data-app-page-panel='dashboard'] tbody")).toHaveCount(0);
 
@@ -2668,8 +2703,211 @@ test("focus words open in a separate bounded table without lengthening dashboard
 test("focus words page has an empty state and disables practice without candidates", async ({ page }) => {
   const fatalConsole = await preparePage(page, { vocab: sampleWords });
   await page.locator("#weakWordsOpenBtn").click();
-  await expect(page.locator("#focusWordsTableBody .emptyTableCell")).toContainText("No focus words yet");
+  await expect(page.locator("#focusWordsTableBody .emptyTableCell")).toContainText("No focus words need practice");
   await expect(page.locator("#weakWordsReviewBtn")).toBeDisabled();
+  expect(fatalConsole).toEqual([]);
+});
+
+test("practice entry points share navigation and short tables fit their content", async ({ page }) => {
+  const words = sampleWords.map((item, ordinal) => ({
+    ...item, stats: { ...item.stats, seen: 1, correct: ordinal ? 1 : 0,
+      wrong: ordinal ? 0 : 1, streak: ordinal ? 1 : 0,
+      nextReview: new Date(Date.now() + 86400000 * 3).toISOString() }
+  }));
+  const fatalConsole = await preparePage(page, { vocab: words });
+  await expect(page.locator("#weakWordsTop")).toHaveText("1");
+  await expect(page.locator("#dueTodayTop")).toHaveText("0");
+  await page.getByRole("button", { name: "Practice Wrong Words", exact: true }).evaluate(button => button.scrollIntoView());
+  await page.getByRole("button", { name: "Practice Wrong Words", exact: true }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-app-page", "focusWords");
+  await expect(page.locator("#appPageTitle")).toHaveText("Words that need another pass");
+  expect(await page.evaluate(() => scrollY)).toBe(0);
+  await expect(page.locator("#focusWordsTableBody tr")).toHaveCount(1);
+  const sizes = await page.locator("#focusWordsTable").evaluate(container => ({
+    box: container.getBoundingClientRect().height,
+    table: container.querySelector("table").getBoundingClientRect().height
+  }));
+  expect(sizes.box).toBeLessThanOrEqual(sizes.table + 20);
+  await page.getByRole("button", { name: "Back to Dashboard", exact: true }).click();
+  await page.locator("#weakWordsOpenBtn").click();
+  await expect(page.locator("#focusWordsTableBody .engWord")).toHaveText(words[0].eng);
+  expect(fatalConsole).toEqual([]);
+});
+
+test("unified practice launches the complete displayed list, not a hidden twelve-word subset", async ({ page }) => {
+  const words = Array.from({ length: 14 }, (_, ordinal) => ({
+    ...word(`practice-${ordinal}`, `meaning-${ordinal}`, "practice", ordinal),
+    stats: { ...sampleWords[0].stats, seen: 1, wrong: 1 }
+  }));
+  await preparePage(page, { vocab: words });
+  await page.locator("#weakWordsOpenBtn").click();
+  await expect(page.locator("#focusWordsTableBody tr")).toHaveCount(14);
+  await page.locator("#weakWordsReviewBtn").click();
+  expect(await page.evaluate(() => quizData.map(item => item.word.eng).sort()))
+    .toEqual(words.map(item => item.eng).sort());
+});
+
+test("legacy mistake projection matches positive IDs without rewriting identities or matching missing IDs", async ({ page }) => {
+  const words = sampleWords.map((item, ordinal) => ({
+    ...item, id: ordinal === 1 ? null : item.id,
+    wordUid: `00000000-0000-4000-8000-${String(ordinal + 1).padStart(12, "0")}`
+  }));
+  await preparePage(page, {
+    vocab: words,
+    wrongWords: words.slice(0, 2).map((item, ordinal) => ({
+      ...item, wordUid: `00000000-0000-4000-9000-${String(ordinal + 1).padStart(12, "0")}`
+    }))
+  });
+  const projection = await page.evaluate(() => {
+    const before = JSON.stringify({ vocab, wrongWords });
+    const words = window.getPracticeWrongWords();
+    return { eng: words.map(item => item.eng), unchanged: before === JSON.stringify({ vocab, wrongWords }) };
+  });
+  expect(projection.eng).toEqual([words[0].eng]);
+  expect(projection.unchanged).toBe(true);
+});
+
+test("Focus and Wrong Practice share current words, stats, counts and quiz inputs", async ({ page }) => {
+  const words = sampleWords.map((item, ordinal) => ({
+    ...item, stats: { ...item.stats, seen: ordinal === 2 ? 3 : 0, wrong: ordinal === 2 ? 2 : 0, correct: ordinal === 2 ? 1 : 0, streak: ordinal === 2 ? 1 : 0 }
+  }));
+  const fatalConsole = await preparePage(page, {
+    vocab: words,
+    wrongWords: words.slice(0, 3).map(item => ({ ...item, vie: "outdated bank meaning", stats: { seen: 99, wrong: 99, streak: 0 } }))
+  });
+  await page.locator("#weakWordsOpenBtn").click();
+  await expect(page.locator("#focusWordsTableBody tr")).toHaveCount(2);
+  const focusRows = await page.locator("#focusWordsTableBody tr").allTextContents();
+  await page.getByRole("button", { name: "Back to Dashboard", exact: true }).click();
+  await page.getByRole("button", { name: "Practice Wrong Words", exact: true }).click();
+  await expect(page.locator("#weakWordsTop")).toHaveText("2");
+  await expect(page.locator("body")).toHaveAttribute("data-app-page", "focusWords");
+  await expect(page.locator("#appPageTitle")).toHaveText("Words that need another pass");
+  await expect(page.locator("#mistakeScreen")).toHaveCount(0);
+  expect(await page.locator("#focusWordsTableBody tr").allTextContents()).toEqual(focusRows);
+  await expect(page.locator("#focusWordsTableBody")).not.toContainText("outdated bank meaning");
+  await page.locator("#weakWordsReviewBtn").click();
+  const issuedWords = await page.evaluate(() => quizData.map(item => item.word.eng).sort());
+  expect(issuedWords).toEqual(words.slice(0, 2).map(item => item.eng).sort());
+  await page.evaluate(() => {
+    for (const word of window.getPracticeWrongWords()) window.recordWordResult(word, true);
+    window.renderMistakeTable();
+    window.showAppPage("focusWords");
+  });
+  await expect(page.locator("#focusWordsTableBody")).toContainText("No focus words");
+  await expect(page.locator("#weakWordsTop")).toHaveText("0");
+  await expect(page.locator("#weakWordsReviewBtn")).toBeDisabled();
+  await page.evaluate(() => {
+    window.recordWordResult(vocab[0], false);
+    window.renderMistakeTable();
+  });
+  await expect(page.locator("#weakWordsTop")).toHaveText("1");
+  await expect(page.locator("#focusWordsTableBody .engWord")).toHaveText(words[0].eng);
+  expect(fatalConsole).toEqual([]);
+});
+
+test("focus words leave after a correct answer and return after a new mistake", async ({ page }) => {
+  const focusWords = sampleWords.map(item => ({ ...item, stats: { ...item.stats, seen: 3, wrong: 3, streak: 0 } }));
+  const fatalConsole = await preparePage(page, { vocab: focusWords });
+  await page.locator("#weakWordsOpenBtn").click();
+  await expect(page.locator("#focusWordsTableBody tr")).toHaveCount(4);
+  await page.locator("#weakWordsReviewBtn").click();
+  const answer = await page.evaluate(() => quizData[index].correctAnswer);
+  await page.locator("#answers .answer").filter({ hasText: answer }).first().click();
+  const answeredWord = await page.evaluate(() => quizData[index].word.eng);
+  await page.evaluate(() => window.showAppPage("focusWords"));
+  await expect(page.locator("#focusWordsTableBody tr")).toHaveCount(3);
+  await expect(page.locator("#focusWordsTableBody .engWord")).not.toContainText([answeredWord]);
+  await page.evaluate(eng => {
+    window.recordLocalQuizAnswer(vocab.find(item => item.eng === eng), false, false);
+    renderTable();
+  }, answeredWord);
+  await expect(page.locator("#focusWordsTableBody tr")).toHaveCount(4);
+  expect(fatalConsole).toEqual([]);
+});
+
+test("think hint appears only on an unanswered active question and is cancelled when leaving", async ({ page }) => {
+  const fatalConsole = await preparePage(page, { vocab: sampleWords });
+  await page.clock.install();
+  await page.getByRole("button", { name: "Start Quiz", exact: true }).last().click();
+  await page.clock.fastForward(10001);
+  await expect(page.locator("#think-helper")).toBeVisible();
+  await page.locator("#answers .answer").first().click();
+  await expect(page.locator("#think-helper")).not.toBeVisible();
+  await page.locator(".nextBtn").click();
+  await page.evaluate(() => window.showAppPage("vocabulary"));
+  await page.clock.fastForward(20000);
+  await expect(page.locator("#think-helper")).not.toBeVisible();
+  await page.evaluate(() => showThinkHint("must not appear outside quiz"));
+  await expect(page.locator("#think-helper")).not.toBeVisible();
+  expect(fatalConsole).toEqual([]);
+});
+
+for (const launch of ["Start Quiz", "Practice Wrong Words", "Practice Favorites", "Daily Challenge", "Challenge"]) {
+test(`${launch} uses its assigned feedback mode`, async ({ page }) => {
+  const fatalConsole = await preparePage(page, {
+    vocab: sampleWords.map(item => ({ ...item, favorite: true })), wrongWords: sampleWords
+  });
+  await page.getByRole("button", { name: launch, exact: true }).last().click();
+  if (launch === "Practice Wrong Words") await page.getByRole("button", { name: "Start Practice", exact: true }).click();
+  if (launch === "Challenge") await page.locator("[data-ui-action='start-challenge'][data-challenge-seconds='15']").click();
+  const exam = launch === "Daily Challenge" || launch === "Challenge";
+  await expect(page.locator("#quizFeedbackModeLabel")).toContainText(exam ? "Exam" : "Practice");
+  await page.locator("#answers .answer").first().click();
+  if (exam) {
+    await expect(page.locator("#questionFeedback")).toBeEmpty();
+    await expect(page.locator("#answers .correct, #answers .wrong")).toHaveCount(0);
+    await expect(page.locator("#answers .answer").first()).toBeEnabled();
+  } else {
+    await expect(page.locator("#questionFeedback")).toContainText(/Correct|Wrong/);
+    await expect(page.locator("#answers .answer").first()).toBeDisabled();
+  }
+  expect(fatalConsole).toEqual([]);
+});
+}
+
+test("challenge selection does not reset timer and timeouts grade the whole round once", async ({ page }) => {
+  const fatalConsole = await preparePage(page, { vocab: sampleWords });
+  await page.clock.install();
+  await page.getByRole("button", { name: "Challenge", exact: true }).click();
+  await page.locator("[data-ui-action='start-challenge'][data-challenge-seconds='10']").click();
+  await page.clock.runFor(4000);
+  await expect(page.locator("#timer")).toHaveText("Time 6");
+  await page.locator("#answers .answer").first().click();
+  await page.locator("#answers .answer").nth(1).click();
+  await expect(page.locator("#timer")).toHaveText("Time 6");
+  await page.clock.runFor(6000);
+  await expect(page.locator("#question")).toContainText("Question 2/4");
+  expect(await page.evaluate(() => vocab.every(item => item.stats.seen === 0))).toBe(true);
+  await expect(page.locator("#comboDisplay")).toHaveText("Combo x0");
+  await page.clock.runFor(30000);
+  await expect(page.locator("#resultScreen")).toBeVisible();
+  expect(await page.evaluate(() => vocab.every(item => item.stats.seen === 1))).toBe(true);
+  expect(await page.evaluate(() => vocab.reduce((sum, item) => sum + item.stats.wrong, 0))).toBeGreaterThanOrEqual(3);
+  expect(fatalConsole).toEqual([]);
+});
+
+test("exam feedback allows changing choices and reveals answers only after submission", async ({ page }) => {
+  const fatalConsole = await preparePage(page, { vocab: sampleWords });
+  await page.getByRole("button", { name: "Daily Challenge", exact: true }).click();
+  await expect(page.locator("#quizFeedbackModeLabel")).toContainText("Exam");
+  for (let ordinal = 0; ordinal < 4; ordinal++) {
+    await page.locator("#answers .answer").first().click();
+    await expect(page.locator("#answers .correct, #answers .wrong")).toHaveCount(0);
+    await expect(page.locator("#questionFeedback")).toHaveText("");
+    await expect(page.locator("#answers .answer").first()).toBeEnabled();
+    if (ordinal === 0) {
+      await page.locator("#answers .answer").nth(1).click();
+      await expect(page.locator("#answers .answer").nth(1)).toHaveAttribute("aria-pressed", "true");
+    }
+    if (ordinal < 3) await page.locator(".nextBtn").click();
+  }
+  expect(await page.evaluate(() => vocab.every(item => item.stats.seen === 0))).toBe(true);
+  await page.locator(".submitBtn").click();
+  await expect(page.locator("#resultScreen")).toBeVisible();
+  expect(await page.evaluate(() => vocab.every(item => item.stats.seen === 1))).toBe(true);
+  await page.getByRole("button", { name: "Review Answers", exact: true }).click();
+  await expect(page.locator("#reviewList .reviewCard")).toHaveCount(4);
   expect(fatalConsole).toEqual([]);
 });
 
@@ -2786,12 +3024,306 @@ async function completeQuizWithOneWrongAnswer(page) {
     const labels = (await choices.allTextContents()).map(label => label.replace(/^\d+\. /, ""));
     const choice = labels.findIndex(label => item.id === 4 ? label !== correct : label === correct);
     expect(choice).toBeGreaterThanOrEqual(0);
-    await choices.nth(choice).click();
+    if (!(await choices.nth(choice).isDisabled())) await choices.nth(choice).click();
     if (ordinal < 3) await page.locator(".nextBtn").click();
   }
   await page.locator(".submitBtn").click();
   await expect(page.locator("#resultScreen")).toBeVisible();
 }
+
+async function freezeLifecycleClock(page) {
+  const now = new Date();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(new Date(now.getTime() + 1000));
+}
+
+async function readActiveQuiz(page) {
+  return page.evaluate(() => ({
+    index, quizData, answers, answered, correctCount, maxCombo,
+    attemptId: window.WordArenaQuizAttemptClient.state()?.attemptId || null
+  }));
+}
+
+async function answerLifecycleRound(page) {
+  for (let ordinal = 0; ordinal < 4; ordinal++) {
+    await page.locator("#answers .answer").first().click();
+    if (ordinal < 3) await page.locator(".nextBtn").click();
+  }
+  await page.locator(".submitBtn").click();
+}
+
+for (const exit of ["Vocabulary", "Go home", "Escape"]) {
+test(`quiz lifecycle: leaving Challenge through ${exit} cancels all remaining work`, async ({ page }) => {
+  const requests = await preparePage(page, authenticatedQuizOptions());
+  await expect(page.locator("#cloudSyncStatus")).toContainText("Synced");
+  await freezeLifecycleClock(page);
+  await page.getByRole("button", { name: "Challenge", exact: true }).click();
+  await page.locator("[data-ui-action='start-challenge'][data-challenge-seconds='5']").click();
+  await expect(page.locator("#question")).toContainText("Question 1/4");
+  const before = await readQuizLearningState(page);
+  if (exit === "Escape") await page.keyboard.press("Escape");
+  else if (exit === "Go home") await page.evaluate(() => window.WordArenaUiActions.dispatch("go-home"));
+  else await page.getByRole("button", { name: exit, exact: true }).click();
+  await expect(page.locator("#home")).toBeVisible();
+  await expect(page.locator("#quizScreen")).not.toBeVisible();
+  await expect(page.locator("#challengeMenu")).not.toBeVisible();
+  await page.clock.runFor(25000);
+  await expect(page.locator("#resultScreen")).not.toBeVisible();
+  await expect(page.locator("#think-helper")).not.toBeVisible();
+  expect(await page.evaluate(() => index)).toBe(0);
+  expect(await readQuizLearningState(page)).toEqual(before);
+  expect(requests.attemptSubmitRequests).toHaveLength(0);
+  expect(requests).toEqual([]);
+});
+}
+
+for (const elapsed of [0, 700]) {
+test(`quiz lifecycle: abandoned completion at ${elapsed}ms cannot finish the next round`, async ({ page }) => {
+  const requests = await preparePage(page, authenticatedQuizOptions());
+  await expect(page.locator("#cloudSyncStatus")).toContainText("Synced");
+  await freezeLifecycleClock(page);
+  await page.getByRole("button", { name: "Start Quiz", exact: true }).last().click();
+  await expect(page.locator("#quizScreen")).toBeVisible();
+  await answerLifecycleRound(page);
+  if (elapsed) await page.clock.runFor(elapsed);
+  await page.getByRole("button", { name: "Dashboard", exact: true }).click();
+  await page.getByRole("button", { name: "Start Quiz", exact: true }).last().click();
+  await expect(page.locator("#question")).toContainText("Question 1/4");
+  const before = await readActiveQuiz(page);
+  const learning = await readQuizLearningState(page);
+  await page.clock.runFor(3000);
+  expect(await readActiveQuiz(page)).toEqual(before);
+  expect(await readQuizLearningState(page)).toEqual(learning);
+  await expect(page.locator("#quizScreen")).toBeVisible();
+  await expect(page.locator("#home")).not.toBeVisible();
+  await expect(page.locator("#resultScreen")).not.toBeVisible();
+  expect(requests.attemptSubmitRequests).toHaveLength(0);
+  // The replacement still completes normally, once.
+  await answerLifecycleRound(page);
+  await page.clock.runFor(2000);
+  await expect(page.locator("#resultScreen")).toBeVisible();
+  await expect.poll(() => requests.attemptSubmitRequests.length).toBe(1);
+  await page.clock.runFor(3000);
+  expect((await readQuizLearningState(page)).history).toHaveLength(1);
+  expect(requests).toEqual([]);
+});
+}
+
+test("quiz lifecycle: an already queued old timer cannot mutate or stop the replacement timer", async ({ page }) => {
+  await preparePage(page, { vocab: sampleWords });
+  await freezeLifecycleClock(page);
+  await page.evaluate(() => {
+    const original = window.setInterval;
+    window.setInterval = (callback, delay, ...args) => {
+      if (delay === 1000) {
+        window.oldQuizTick = callback;
+        window.setInterval = original;
+      }
+      return original(callback, delay, ...args);
+    };
+  });
+  const startChallenge = async () => {
+    await page.getByRole("button", { name: "Challenge", exact: true }).click();
+    await page.locator("[data-ui-action='start-challenge'][data-challenge-seconds='5']").click();
+    await expect(page.locator("#quizScreen")).toBeVisible();
+  };
+  await startChallenge();
+  await page.getByRole("button", { name: "Dashboard", exact: true }).click();
+  await startChallenge();
+  const before = await readActiveQuiz(page);
+  await page.evaluate(() => window.oldQuizTick());
+  expect(await readActiveQuiz(page)).toEqual(before);
+  await expect(page.locator("#timer")).toHaveText("Time 5");
+  await page.clock.runFor(1000);
+  await expect(page.locator("#timer")).toHaveText("Time 4");
+  await page.clock.runFor(4000);
+  await expect(page.locator("#question")).toContainText("Question 2/4");
+  await page.clock.runFor(15000);
+  await expect(page.locator("#resultScreen")).toBeVisible();
+  expect((await readQuizLearningState(page)).history).toHaveLength(1);
+});
+
+test("quiz lifecycle: a completed round's late cloud outcome cannot change the current round", async ({ page }) => {
+  const requests = await preparePage(page, authenticatedQuizOptions());
+  await expect(page.locator("#cloudSyncStatus")).toContainText("Synced");
+  await freezeLifecycleClock(page);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let received = false;
+  await page.route("**/api/quiz/attempts/*/submit", async route => {
+    received = true;
+    await gate;
+    await route.fallback();
+  });
+  await page.getByRole("button", { name: "Start Quiz", exact: true }).last().click();
+  await expect(page.locator("#quizScreen")).toBeVisible();
+  await answerLifecycleRound(page);
+  await page.clock.runFor(2000);
+  await expect(page.locator("#resultScreen")).toBeVisible();
+  await expect.poll(() => received).toBe(true);
+  await page.getByRole("button", { name: "Dashboard", exact: true }).click();
+  await page.getByRole("button", { name: "Start Quiz", exact: true }).last().click();
+  await expect(page.locator("#quizScreen")).toBeVisible();
+  // Leaving a local-only replacement must not cancel the completed cloud save.
+  await page.getByRole("button", { name: "Dashboard", exact: true }).click();
+  await page.getByRole("button", { name: "Start Quiz", exact: true }).last().click();
+  await expect(page.locator("#quizScreen")).toBeVisible();
+  const before = await readActiveQuiz(page);
+  expect(before.correctCount).toBe(0);
+  release();
+  await expect(page.locator("#cloudSyncStatus")).toContainText("Quiz saved securely");
+  expect(await readActiveQuiz(page)).toEqual(before);
+  await expect(page.locator("#resultScreen")).not.toBeVisible();
+  expect((await readQuizLearningState(page)).history).toHaveLength(1);
+  expect(requests.attemptSubmitRequests).toHaveLength(1);
+  expect(requests).toEqual([]);
+});
+
+test("quiz lifecycle: Escape closes a dialog first and leaves ordinary navigation intact", async ({ page }) => {
+  await preparePage(page, { vocab: sampleWords });
+  await page.getByRole("button", { name: "Vocabulary", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("body")).toHaveAttribute("data-app-page", "vocabulary");
+  await page.getByRole("button", { name: "Dashboard", exact: true }).click();
+  await page.getByRole("button", { name: "Challenge", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#challengeMenu")).not.toBeVisible();
+  await expect(page.locator("#home")).toBeVisible();
+  await page.getByRole("button", { name: "Start Quiz", exact: true }).last().click();
+  await expect(page.locator("#quizScreen")).toBeVisible();
+  await page.locator("#previewBtn").click();
+  await expect(page.locator("#appPreview")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#appPreview")).not.toBeVisible();
+  await expect(page.locator("#quizScreen")).toBeVisible();
+  await expect(page.locator("#home")).not.toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#home")).toBeVisible();
+  await expect(page.locator("#quizScreen")).not.toBeVisible();
+});
+
+for (const responseOrder of ["old-first", "new-first"]) {
+test(`quiz lifecycle: cancelled issuance cannot replace another start (${responseOrder})`, async ({ page }) => {
+  const requests = await preparePage(page, authenticatedQuizOptions());
+  await expect(page.locator("#cloudSyncStatus")).toContainText("Synced");
+  const held = [];
+  await page.route("**/api/quiz/attempts", route => new Promise(resolve => {
+    held.push(async () => { await route.fallback(); resolve(); });
+  }));
+  await page.getByRole("button", { name: "Start Quiz", exact: true }).last().click();
+  await expect.poll(() => held.length).toBe(1);
+  await page.getByRole("button", { name: "Vocabulary", exact: true }).click();
+  await page.getByRole("button", { name: "Dashboard", exact: true }).click();
+  await page.locator("#modeSelect").selectOption("vie");
+  await page.getByRole("button", { name: "Start Quiz", exact: true }).last().click();
+  try {
+    await expect.poll(() => held.length).toBe(2);
+    if (responseOrder === "old-first") {
+      await held[0]();
+      await expect.poll(() => requests.attemptCreateBodies.length).toBe(1);
+      // A's finally must not release B's start lock.
+      await page.getByRole("button", { name: "Start Quiz", exact: true }).last().click();
+      await held[1]();
+    } else {
+      await held[1]();
+      await expect(page.locator("#quizScreen")).toBeVisible();
+      const before = await readActiveQuiz(page);
+      await held[0]();
+      await expect.poll(() => requests.attemptCreateBodies.length).toBe(2);
+      expect(await readActiveQuiz(page)).toEqual(before);
+    }
+    await expect(page.locator("#question .questionModeBadge")).toHaveText("Vietnamese to English");
+    expect(held).toHaveLength(2);
+    expect(await page.evaluate(() => quizData.every(item => Number.isInteger(item.attemptOrdinal)))).toBe(true);
+    expect(requests.attemptSubmitRequests).toHaveLength(0);
+    expect(requests).toEqual([]);
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  }
+});
+}
+
+test("quiz lifecycle: late issuance cannot reopen the quiz after leaving", async ({ page }) => {
+  const requests = await preparePage(page, authenticatedQuizOptions());
+  await expect(page.locator("#cloudSyncStatus")).toContainText("Synced");
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let received = false;
+  await page.route("**/api/quiz/attempts", async route => {
+    received = true;
+    await gate;
+    await route.fallback();
+  });
+  await page.getByRole("button", { name: "Start Quiz", exact: true }).last().click();
+  await expect.poll(() => received).toBe(true);
+  await page.getByRole("button", { name: "Vocabulary", exact: true }).click();
+  const response = page.waitForResponse("**/api/quiz/attempts");
+  release();
+  await (await response).finished();
+  await expect.poll(() => page.evaluate(() => window.WordArenaQuizAttemptClient.state())).toBeNull();
+  await expect(page.locator("body")).toHaveAttribute("data-app-page", "vocabulary");
+  await expect(page.locator("#home")).toBeVisible();
+  await expect(page.locator("#quizScreen")).not.toBeVisible();
+  expect(requests.attemptSubmitRequests).toHaveLength(0);
+});
+
+test("issued practice updates learning per answer without duplicate completion or sync pushes", async ({ page }) => {
+  // Production snapshots keep a stable wordUid across reloads.
+  const seededWords = sampleWords.map(item => ({
+    ...item, wordUid: `20000000-0000-4000-8000-${String(item.id).padStart(12, "0")}`
+  }));
+  const options = authenticatedQuizOptions({
+    vocab: seededWords,
+    cloudSnapshot: { ...authenticatedQuizOptions().cloudSnapshot, vocab: seededWords },
+    attemptSubmitResponses: [{ status: 503 }], preserveStorageOnNavigation: true
+  });
+  const fatalConsole = await preparePage(page, options);
+  await expect(page.locator("#cloudSyncStatus")).toContainText("Synced");
+  const before = await readQuizLearningState(page);
+  const syncCount = fatalConsole.syncBodies.length;
+  await page.getByRole("button", { name: "Start Quiz", exact: true }).last().click();
+  await expect(page.locator("#quizScreen")).toBeVisible();
+  const first = await page.evaluate(() => quizData[index]);
+  await page.locator("#answers .answer").filter({ hasText: first.correctAnswer }).first().click();
+  const immediate = await readQuizLearningState(page);
+  expect(immediate.vocab.find(item => item.id === first.word.id).stats.seen).toBe(1);
+  expect(immediate.vocab.find(item => item.id === first.word.id).stats.correct).toBe(1);
+  expect(immediate.vocab.find(item => item.id === first.word.id).mastered).toBe(false);
+  expect(immediate.profile).toEqual(before.profile);
+  expect(immediate.revision).toBe(before.revision);
+  expect(immediate.history).toHaveLength(0);
+  expect(fatalConsole.attemptSubmitRequests).toHaveLength(0);
+  // Finish using the already locked first answer, then retry the saved body.
+  await completeQuizWithOneWrongAnswer(page);
+  await expect.poll(() => page.evaluate(() => window.WordArenaQuizAttemptClient.state()?.status)).toBe("pending");
+  const completed = await readQuizLearningState(page);
+  expect(completed.vocab.map(item => item.stats.seen)).toEqual([1, 1, 1, 1]);
+  await page.evaluate(() => window.WordArenaQuizAttemptClient.retryActiveSubmission());
+  expect(await readQuizLearningState(page)).toEqual(completed);
+  expect(fatalConsole.syncBodies).toHaveLength(syncCount);
+  await page.reload();
+  await expect(page.locator("#home")).toBeVisible();
+  expect((await readQuizLearningState(page)).vocab).toEqual(completed.vocab);
+  expect((await readQuizLearningState(page)).wrongWords).toEqual(completed.wrongWords);
+});
+
+test("issued exam selection leaves learning unchanged until the round is submitted", async ({ page }) => {
+  const fatalConsole = await preparePage(page, authenticatedQuizOptions({
+    attemptSubmitResponses: [{ status: 503 }]
+  }));
+  await expect(page.locator("#cloudSyncStatus")).toContainText("Synced");
+  const before = await readQuizLearningState(page);
+  await page.getByRole("button", { name: "Daily Challenge", exact: true }).click();
+  await expect(page.locator("#quizScreen")).toBeVisible();
+  const first = await page.evaluate(() => quizData[index]);
+  await page.locator("#answers .answer").filter({ hasText: first.correctAnswer }).first().click();
+  expect(await readQuizLearningState(page)).toEqual(before);
+  await expect(page.locator("#questionFeedback")).toHaveText("");
+  await completeQuizWithOneWrongAnswer(page);
+  await expect.poll(() => page.evaluate(() => window.WordArenaQuizAttemptClient.state()?.status)).toBe("pending");
+  expect((await readQuizLearningState(page)).vocab.map(item => item.stats.seen)).toEqual([1, 1, 1, 1]);
+  expect(fatalConsole.attemptCreateBodies).toHaveLength(1);
+});
 
 test("pending issued quiz retains local learning effects exactly once", async ({ page }) => {
   const fatalConsole = await preparePage(page, authenticatedQuizOptions({
@@ -2980,7 +3512,7 @@ for (const practice of [false, true]) {
       expect(pending.vocab.map(item => item.mastered)).toEqual([true, true, true, false]);
       expect(pending.vocab.map(item => item.stats.streak)).toEqual([5, 5, 5, 0]);
       expect(pending.vocab.map(item => item.stats.masteryLevel)).toEqual([5, 5, 5, 3]);
-      expect(pending.wrongWords.find(item => item.id === 1).mastered).toBe(practice);
+      expect(pending.wrongWords.map(item => item.id)).toEqual([4]);
       expect(localRequests.attemptCreateBodies).toHaveLength(0);
       expect(localRequests.attemptSubmitRequests).toHaveLength(0);
       expect(localRequests.legacyQuizRequests).toHaveLength(0);

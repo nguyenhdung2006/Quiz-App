@@ -1,3 +1,4 @@
+/* global accountStorageKey, buildExampleSentence, chooseAnswerByIndex, closeChallengeMenu, continueQuiz, hideHint, normalizeWord, quizStarting, readLocalArray, readWordForm, renderMistakeTable, renderTable, save, speak, updateDifficulty */
 let vocab = readLocalArray("vocab");
 let wrongWords = readLocalArray("wrongWords");
 vocab = vocab.map(normalizeWord).filter(w => w.eng && w.vie);
@@ -130,7 +131,15 @@ e.preventDefault();
 document.addEventListener("keydown", function(e){
 
 if(e.key === "Escape"){
-    closeChallengeMenu();
+    // Dialog/menu handlers own Escape until their overlay is closed.
+    if (e.defaultPrevented || Array.from(document.querySelectorAll("[aria-modal='true'], [role='menu']"))
+        .some(panel => !panel.closest("#challengeMenu") && panel.getClientRects().length > 0)) return;
+    if (window.isQuizActive?.() || quizStarting) {
+        e.preventDefault();
+        window.goHome();
+    } else {
+        closeChallengeMenu();
+    }
 }
 
 if(e.key === "Enter" && quizData?.length){
@@ -145,23 +154,18 @@ if(e.key === "Enter" && quizData?.length){
 });
 
 function openMistakeScreen() {
-
-document.getElementById("home").classList.add("hidden");
-document.querySelector(".heroPanel")?.classList.add("hidden");
-document.getElementById("mistakeScreen").classList.remove("hidden");
-
-renderMistakeTable();
-
+window.showAppPage?.("focusWords");
 }
 
 function hideAllScreens() {
+hideHint();
+clearInterval(questionTimer);
     window.scrollTo(0, 0);
     document.querySelector(".heroPanel")?.classList.add("hidden");
     home.classList.add("hidden");
     quizScreen.classList.add("hidden");
     resultScreen.classList.add("hidden");
     reviewScreen.classList.add("hidden");
-    document.getElementById("mistakeScreen").classList.add("hidden");
 }
 
 wrongWords = wrongWords.map(w => ({
